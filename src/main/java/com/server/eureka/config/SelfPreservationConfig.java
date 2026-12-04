@@ -16,6 +16,7 @@ public class SelfPreservationConfig {
     
     private final EurekaServerContext eurekaServerContext;
     private final MeterRegistry meterRegistry;
+    private Boolean lastLeaseExpirationEnabled;
     
     @PostConstruct
     public void initSelfPreservationMetrics() {
@@ -30,82 +31,36 @@ public class SelfPreservationConfig {
             meterRegistry.gauge("eureka.server.self.preservation.ratio", this, 
                 SelfPreservationConfig::getSelfPreservationRatio);
                 
-            log.info("✅ Self-preservation metrics initialized successfully");
+            meterRegistry.gauge("eureka.server.lease.expiration.enabled", this,
+                status -> status.eurekaServerContext.getRegistry().isLeaseExpirationEnabled() ? 1 : 0);
+            log.info("Self-preservation metrics initialized");
             
         } catch (Exception e) {
             log.error("❌ Failed to initialize self-preservation metrics", e);
         }
     }
     
-    @Scheduled(fixedDelay = 60000) // 1분마다
+    @Scheduled(fixedDelay = 60_000)
     public void logSelfPreservationStatus() {
         try {
-            boolean selfPreservation = eurekaServerContext.getRegistry().isSelfPreservationModeEnabled();
-            int threshold = eurekaServerContext.getRegistry().getNumOfRenewsPerMinThreshold();
-            
-            long currentLong = eurekaServerContext.getRegistry().getNumOfRenewsInLastMin();
-            int current = (int) Math.min(currentLong, Integer.MAX_VALUE);
-            
-            double ratio = threshold > 0 ? (double) current / threshold : 0;
-            
-            // 📊 포맷팅된 문자열 미리 생성
-            String ratioStr = String.format("%.2f", ratio);
-            String statusInfo = String.format("Ratio: %s (%d/%d)", ratioStr, current, threshold);
-            
-            if (selfPreservation) {
-                log.warn("🛡️  Self-Preservation Mode ACTIVE - {}", statusInfo);
-                log.warn("🚨 Registry protection is ON - Instances will NOT be expired");
-            } else {
-                log.debug("✅ Self-Preservation Mode INACTIVE - {}", statusInfo);
-                
-                // 📈 추가 상태 정보
-                if (ratio < 0.85) {
-                    log.warn("⚠️  Renewal ratio is low: {} - Close to self-preservation activation", ratioStr);
-                    log.info("💡 Current renewals are {}% of expected threshold", 
-                            String.format("%.1f", ratio * 100));
-                }
+            var registry = eurekaServerContext.getRegistry();
+            boolean expirationEnabled = registry.isLeaseExpirationEnabled();
+            if (Boolean.valueOf(expirationEnabled).equals(lastLeaseExpirationEnabled)) {
+                return;
             }
-            
-            // 📊 주기적 요약 (매 10분마다)
-            if (System.currentTimeMillis() % 600000 < 60000) { // 10분마다 한번
-                logDetailedStatus(selfPreservation, current, threshold, ratio);
+            if (!expirationEnabled) {
+                log.warn("Eureka lease expiration paused: renewals={}, threshold={}",
+                        registry.getNumOfRenewsInLastMin(), registry.getNumOfRenewsPerMinThreshold());
+            } else if (lastLeaseExpirationEnabled != null) {
+                log.info("Eureka lease expiration resumed: renewals={}, threshold={}",
+                        registry.getNumOfRenewsInLastMin(), registry.getNumOfRenewsPerMinThreshold());
             }
-            
-        } catch (Exception e) {
-            log.error("❌ Error logging self-preservation status", e);
+            lastLeaseExpirationEnabled = expirationEnabled;
+        } catch (RuntimeException failure) {
+            log.error("Could not read Eureka lease expiration status", failure);
         }
     }
 
-    /**
-     * 📊 상세 상태 로깅 (10분마다)
-     */
-    private void logDetailedStatus(boolean selfPreservation, int current, int threshold, double ratio) {
-        log.info("═══════════════ 🛡️  SELF-PRESERVATION STATUS ═══════════════");
-        log.info("📊 Mode: {} | Ratio: {} | Renewals: {}/{}", 
-                selfPreservation ? "🟥 ACTIVE" : "🟩 INACTIVE",
-                String.format("%.3f", ratio),
-                current, threshold);
-        
-        if (selfPreservation) {
-            log.info("🔒 Protection: Instance expiration is DISABLED");
-            log.info("💡 Reason: Network issues detected or insufficient renewals");
-            log.info("🔧 Action: Monitor network connectivity and service health");
-        } else {
-            log.info("⚡ Operation: Normal instance management");
-            if (ratio > 1.2) {
-                log.info("💚 Health: Excellent - All services are renewing properly");
-            } else if (ratio > 0.95) {
-                log.info("💛 Health: Good - Most services are healthy");
-            } else {
-                log.info("🧡 Health: Caution - Some services may have issues");
-            }
-        }
-        log.info("═══════════════════════════════════════════════════════════");
-    }
-    
-    /**
-     * ✅ Self-preservation 메트릭 계산 메서드들
-     */
     public double getRenewalThreshold() {
         try {
             return (double) eurekaServerContext.getRegistry().getNumOfRenewsPerMinThreshold();
@@ -165,7 +120,7 @@ public class SelfPreservationConfig {
                 .threshold(threshold)
                 .current(current)
                 .ratio(ratio)
-                .status(getPreservationStatusText(enabled, ratio))
+                .status(getPreservationStatusText(eurekaServerContext.getRegistry().isLeaseExpirationEnabled()))
                 .build();
                 
         } catch (Exception e) {
@@ -180,16 +135,10 @@ public class SelfPreservationConfig {
         }
     }
     
-    private String getPreservationStatusText(boolean enabled, double ratio) {
-        if (enabled) {
-            return "🛡️ ACTIVE - Protection mode is ON";
-        } else if (ratio < 0.85) {
-            return "⚠️ WARNING - Close to activation threshold";
-        } else {
-            return "✅ HEALTHY - Normal operation";
-        }
+    private String getPreservationStatusText(boolean expirationEnabled) {
+        return expirationEnabled ? "HEALTHY - Normal instance management" : "ACTIVE - Lease expiration paused";
     }
-    
+
     /**
      * ✅ Self-preservation 상태 정보 클래스
      */
