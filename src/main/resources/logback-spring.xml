@@ -12,6 +12,11 @@
     </springProfile>
     <springProfile name="prod">
         <property resource="logback-prod.properties"/>
+        <springProperty name="suppressEmptyPeerWarning" source="eureka.logging.suppress-empty-peer-warning"
+                        defaultValue="false"/>
+        <turboFilter class="com.server.eureka.logback.filter.EmptyPeerWarningFilter">
+            <enabled>${suppressEmptyPeerWarning}</enabled>
+        </turboFilter>
     </springProfile>
 
     <root level="INFO">

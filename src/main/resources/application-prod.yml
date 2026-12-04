@@ -7,3 +7,8 @@ spring:
       retry:
         initial-interval: 1000
         max-attempts: 6
+
+eureka:
+  logging:
+    # The production registry runs as a standalone peer.
+    suppress-empty-peer-warning: true
